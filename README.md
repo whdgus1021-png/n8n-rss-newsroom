@@ -1,0 +1,162 @@
+# Daily newsroom — a ranked RSS brief for n8n that survives a bad API day
+
+An n8n workflow that reads a few RSS feeds every morning, removes what you already
+read, ranks the rest with one model call, and emails a short brief. When the model
+call fails, it still sends the brief using a deterministic ranking instead of dying.
+
+- 20 working nodes, no community nodes required
+- n8n 1.x and 2.x (built against 2.x)
+- Workflow file: [`rss-newsroom.n8n.json`](rss-newsroom.n8n.json)
+
+## The three problems this is built around
+
+Almost every "RSS → AI summary → email" template breaks in the same three places:
+
+1. **The same story arrives from three feeds** and gets summarised three times.
+2. **The model returns prose instead of JSON** once a week, and the whole run dies.
+3. **A feed goes down** and you get a silent half-empty digest, or nothing at all.
+
+What this version does about them:
+
+| Problem | Handling |
+| --- | --- |
+| Duplicate stories | Links are normalised (tracking parameters stripped) and deduplicated across feeds and across runs — the last 30 days of sent links live in workflow static data |
+| Model returns prose or partial JSON | Every field is validated. A missing or too-short summary is rebuilt from the feed excerpt and the run is marked `ai-repaired` |
+| Model call fails entirely | The run continues with a deterministic ranking (recency, source, keyword hits) and is marked `fallback`. The email still goes out |
+| Feed down | Retried three times; if it still fails, the other feeds run and the email header names the missing feed |
+| All feeds down | Slack alert, run logged as `empty`, no email |
+| Nothing new since yesterday | No email; a row with `status = empty` is written to the run log |
+| Email send fails | Links are **not** committed to the sent list, so the next run retries them instead of dropping the news |
+
+## How it works
+
+```
+Daily 07:00 ─┬─ Feed 1 ─┐
+             ├─ Feed 2 ─┼─ Build candidate list ─ All feeds down? ─┬─ yes → Slack alert
+             └─ Feed 3 ─┘        │                                └─ no  → Anything new? ─ no → Mark skipped → run log
+                                 │                                                  └─ yes
+                                 └─ Pack AI request ─ AI rank and summarize ─ Parse and rank ─┐
+                                                          │ (on error)                       │
+                                                          └────────── Fallback rank ─────────┴─ Compose email
+                                                                                                ├─ Anything urgent? → Urgent ping (Slack)
+                                                                                                ├─ Send digest (Gmail)
+                                                                                                └─ Summarize run → Archive run (Google Sheets)
+```
+
+The model gets the whole day's candidates in **one batched call**, not one call per
+story: cheaper, and no rate-limit roulette.
+
+## Install
+
+### 1. Import
+
+n8n → **Workflows** → **Import from File** → `rss-newsroom.n8n.json`.
+
+### 2. Config
+
+Open the **Config** (Edit Fields) node:
+
+| Field | Default | What to put |
+| --- | --- | --- |
+| `feed_1` … `feed_3` | TechCrunch, The Verge, BBC Technology | any public RSS/Atom URL |
+| `feed_1_label` … `feed_3_label` | TechCrunch, The Verge, BBC Technology | source line shown in the email |
+| `window_hours` | `24` | how far back a story may be |
+| `max_items` | `8` | stories in the email after ranking |
+| `breaking_score` | `80` | score at or above this goes to **Needs action** and pings Slack |
+| `model` | `gpt-4.1-mini` | any chat-completions model with JSON mode |
+| `digest_title` | `Daily signal` | email heading |
+| `digest_footer` | … | legal or editorial footer |
+| `recipient_email` | `you@example.com` | where the digest goes |
+| `slack_channel` | `#newsroom` | used by the two Slack nodes |
+
+### 3. OpenAI credential
+
+Create a **Header Auth** credential:
+
+- Name: `Authorization`
+- Value: `Bearer sk-...`
+
+Open **AI rank and summarize** → Credential → select it. The key is never written into
+a node parameter, so the workflow stays shareable.
+
+### 4. Gmail
+
+Open **Send digest** → create or select a Gmail OAuth2 credential. The account you
+connect is the sender.
+
+### 5. Google Sheets run log
+
+1. Create a spreadsheet and a sheet named `runs`.
+2. Paste this header row into `A1`:
+
+```
+date	status	feeds_ok	feeds_failed	new_count	sent_count	breaking_count	top_1	top_2	top_3	ai_status	errors
+```
+
+3. Open **Archive run** → select the document and sheet. The column mapping is already filled in.
+
+`status` is `sent` or `empty`. `ai_status` is `ai`, `ai-repaired`, `fallback` or `skipped`.
+
+### 6. Slack (optional)
+
+Pick a channel in **Feed down alert** and **Urgent ping**, or disable both nodes.
+Nothing else depends on them.
+
+### 7. First run
+
+1. Press **When clicking Test**.
+2. Check the email in the recipient inbox, not just the green execution check.
+3. Look at the new row in `runs`: `feeds_ok` should be `3`, `ai_status` should be `ai`.
+4. Activate the workflow. **Daily 07:00** uses the instance timezone.
+
+## Customisation
+
+- **More feeds** — copy an RSS node, add `feed_4` to Config, and add one line to the
+  feed list at the top of **Build candidate list** (the names there must match your RSS
+  node names).
+- **Different reader** — edit `breaking_score` and the tier names in **Compose email**.
+- **Weekly instead of daily** — change the schedule rule; set `window_hours` to `168`.
+- **No Sheets** — disable **Archive run**. The sent list still lives in workflow static data.
+- **Different delivery** — swap **Send digest** for Telegram, Slack or an HTTP request.
+  The plain-text and HTML bodies are both produced by **Compose email**.
+
+## Limitations
+
+- Only what the feed publishes is read. Paywalled or JavaScript-rendered pages give you
+  the feed excerpt only.
+- Summaries inherit the quality of the excerpt; the workflow never fetches the article body.
+- The sent list is workflow static data: per instance, per workflow, and it resets if you
+  re-import the file or clear static data.
+- Static data is not encrypted. It stores URL keys only, never story text.
+- Ranking is one model's judgement. Treat **Needs action** as a reading order, not advice.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `Cannot read properties of undefined (reading 'json')` in a Code node | A node was renamed. Names in **Build candidate list** must match the RSS nodes |
+| Email arrives empty | `window_hours` too small for slow feeds, or every link was already sent. Clear the workflow's static data to test |
+| `401` from OpenAI | Header Auth value missing the `Bearer ` prefix |
+| Sheet append fails on first run | Sheet name is not exactly `runs`, or the header row is missing a column |
+| Slack node error | The bot must be in that channel; use the channel picker, not a typed name |
+
+## Files
+
+```
+rss-newsroom.n8n.json   the workflow (import this)
+README.md               this guide
+LICENSE                 MIT
+```
+
+Tested by importing into n8n 1.x/2.x and running the stored Code-node logic against
+fixtures (dedupe, 30-day history, AI repair and fallback, HTML escaping, empty run,
+commit-after-send). Live credentials and real model responses are not included.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+More free n8n templates and operating notes: [OpsStack Guide](https://whdgus1021-png.github.io/opsstack-guide/?utm_source=github&utm_medium=readme&utm_campaign=n8n_v2).
+A paid pack with the wider public-data ops setup is on [Gumroad](https://whdgus7.gumroad.com/l/n8n-public-data-ops).
