@@ -159,4 +159,3 @@ MIT — see [LICENSE](LICENSE).
 ---
 
 More free n8n templates and operating notes: [OpsStack Guide](https://whdgus1021-png.github.io/opsstack-guide/?utm_source=github&utm_medium=readme&utm_campaign=n8n_v2).
-A paid pack with the wider public-data ops setup is on [Gumroad](https://whdgus7.gumroad.com/l/n8n-public-data-ops).
