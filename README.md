@@ -158,4 +158,10 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-More free n8n templates and operating notes: [OpsStack Guide](https://whdgus1021-png.github.io/opsstack-guide/?utm_source=github&utm_medium=readme&utm_campaign=n8n_v2).
+More free n8n templates and operating notes: [OpsStack Guide](https://whdgus1021-png.github.io/opsstack-guide/?utm_source=github&utm_medium=readme&utm_campaign=n8n_v2) — plan limits and real prices for n8n Cloud vs self-hosted, Zapier and Make.
+
+### Also from OpsStack Lab
+
+- [geocheck-ci](https://github.com/whdgus1021-png/geocheck-ci) — AI-search readiness as a CI check: if you publish this digest to a page, it fails the build when robots.txt, llms.txt or JSON-LD regress (free, MIT).
+- [GEO Check](https://whdgus1021-png.github.io/geo-check/) — the same checks in a browser tab, free, with fix snippets.
+- [PyoHanjang](https://addons.mozilla.org/addon/%ED%91%9C%ED%95%9C%EC%9E%A5-%EC%9B%B9-%ED%91%9C%EB%A5%BC-%EC%97%91%EC%85%80%EB%A1%9C/) — a browser add-on that turns a web table (this workflow's run log, for instance) into Excel with merged cells intact.
