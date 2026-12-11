@@ -20,13 +20,35 @@ What this version does about them:
 
 | Problem | Handling |
 | --- | --- |
-| Duplicate stories | Links are normalised (tracking parameters stripped) and deduplicated across feeds and across runs — the last 30 days of sent links live in workflow static data |
+| Duplicate stories | The link is canonicalised (scheme, `www`/`m`/`amp` host, every query parameter, trailing slash) and keyed; a second key from the normalised title catches the same story syndicated under another link. Both keys are checked across feeds and across runs — the last 30 days of sent keys live in workflow static data |
 | Model returns prose or partial JSON | Every field is validated. A missing or too-short summary is rebuilt from the feed excerpt and the run is marked `ai-repaired` |
-| Model call fails entirely | The run continues with a deterministic ranking (recency, source, keyword hits) and is marked `fallback`. The email still goes out |
+| The model moves the whole score scale | The score is a deterministic baseline (recency, source, keywords) plus a delta the model may move by at most ±20. A different prompt or model cannot reorder the day on its own, and a failed call is just delta 0 |
+| Model call fails entirely | The run continues on the same baseline with delta 0, marked `fallback`, and the third consecutive fallback day flags itself in the subject and body. The email still goes out |
+| A fixed score threshold is wrong on most days | Selection is a low floor plus a percentile cut inside the batch, so a quiet day still surfaces its best one or two and a spike day does not flood the email; the cut, median and p90 are printed per run |
 | Feed down | Retried three times; if it still fails, the other feeds run and the email header names the missing feed |
 | All feeds down | Slack alert, run logged as `empty`, no email |
 | Nothing new since yesterday | No email; a row with `status = empty` is written to the run log |
 | Email send fails | Links are **not** committed to the sent list, so the next run retries them instead of dropping the news |
+
+## What changed in v3 (2026-12-11)
+
+v3 came out of the comments on the launch post, which is why each row below names the
+node that carries it.
+
+| Change | Node | What it actually does |
+| --- | --- | --- |
+| Canonical link key + title key | Build candidate list | `canonicalUrl()` drops scheme, `www`/`m`/`amp` host, the **whole** query string, `/amp`, `/index.html` and the trailing slash, then the normalised title (lowercase, punctuation to space, first 60 chars) is checked as a second key. `run.title_dupes_dropped` says how many that second key caught |
+| Baseline + bounded delta | Build candidate list, Pack AI request, Parse and rank | The baseline is 0-100 from recency, source and keyword hits, computed once. The model returns `delta` in -20..20 with a one-sentence reason and never an absolute score; `clampDelta()` drops anything out of range or non-numeric to 0 |
+| Floor + percentile cut | Parse and rank, Fallback rank | `k = max(1, ceil(n × percentile_cut / 100))`, the k-th score is the cut, and a story must clear both the cut and `score_floor`. On a two-story quiet day that keeps one instead of none; ties are kept and then capped by `max_items` |
+| Consecutive fallback counter | Fallback rank, Compose email | The counter lives in static data, resets only on a run that had model ranking, and from the third consecutive fallback the subject starts `[model down 3x]` and the body says the ordering is the baseline only |
+
+Still open, and on purpose: the 30-day key list and the fallback counter are still
+workflow static data. `getWorkflowStaticData('global')` sits inside the workflow
+definition, so a manual test run and the scheduled run do not share it, and two
+overlapping executions in queue mode can both read the pre-send state. The fix (a
+row per canonical key in the run log, state written before the send) needs a Sheets
+node in front of the send, which changes the canvas — that is the next release, not
+this one.
 
 ## How it works
 
@@ -63,6 +85,8 @@ Open the **Config** (Edit Fields) node:
 | `window_hours` | `24` | how far back a story may be |
 | `max_items` | `8` | stories in the email after ranking |
 | `breaking_score` | `80` | score at or above this goes to **Needs action** and pings Slack |
+| `score_floor` | `45` | nothing below this is mailed, whatever the cut says |
+| `percentile_cut` | `20` | keep the top 20 percent of the batch (at least one story) |
 | `model` | `gpt-4.1-mini` | any chat-completions model with JSON mode |
 | `digest_title` | `Daily signal` | email heading |
 | `digest_footer` | … | legal or editorial footer |
@@ -96,6 +120,10 @@ date	status	feeds_ok	feeds_failed	new_count	sent_count	breaking_count	top_1	top_
 3. Open **Archive run** → select the document and sheet. The column mapping is already filled in.
 
 `status` is `sent` or `empty`. `ai_status` is `ai`, `ai-repaired`, `fallback` or `skipped`.
+**Archive run** maps those twelve columns and drops anything else, so the row also carries
+`score_cut`, `score_median`, `score_p90` and `candidates` (visible in the execution output).
+Add those as columns in the sheet and to the node mapping if you want the distribution
+logged per run.
 
 ### 6. Slack (optional)
 
@@ -126,8 +154,10 @@ Nothing else depends on them.
   the feed excerpt only.
 - Summaries inherit the quality of the excerpt; the workflow never fetches the article body.
 - The sent list is workflow static data: per instance, per workflow, and it resets if you
-  re-import the file or clear static data.
-- Static data is not encrypted. It stores URL keys only, never story text.
+  re-import the file or clear static data. Two overlapping executions can race it; a
+  Sheets-backed state row is the next change (see v3 above).
+- Static data is not encrypted. It stores the two keys per story (canonical URL, normalised
+  title), never story text.
 - Ranking is one model's judgement. Treat **Needs action** as a reading order, not advice.
 
 ## Troubleshooting
